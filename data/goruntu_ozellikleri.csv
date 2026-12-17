@@ -1,0 +1,9 @@
+dosya_adi,sinif_etiketi,mod,cozunurluk,genislik,yukseklik,en_boy_orani,ortalama_lab_l,nesne_sayisi,hasar_yuzdesi,temiz_yuzdesi,leke_sayisi,risk_sinifi,islem_suresi_ms
+hastalikli_meyve_1.jpg,Hastalıklı,fruit,1386x1040,1386,1040,1.33,164.48,1,14.98,85.02,10,Orta Risk,16.9
+hastalikli_meyve_2.jpg,Hastalıklı,fruit,339x509,339,509,0.67,136.08,1,18.5,81.5,10,Orta Risk,5.62
+hastalikli_yaprak_1.jpg,Hastalıklı,leaf,650x469,650,469,1.39,128.9,1,13.89,86.11,10,Orta Risk,5.18
+hastalikli_yaprak_2.jpg,Hastalıklı,leaf,1024x661,1024,661,1.55,84.83,1,23.48,76.52,10,Orta Risk,8.49
+saglikli_meyve_1.jpg,Sağlıklı,fruit,500x334,500,334,1.5,129.16,1,14.9,85.1,10,Orta Risk,4.67
+saglikli_meyve_2.jpg,Sağlıklı,fruit,670x819,670,819,0.82,154.91,1,14.89,85.11,10,Orta Risk,11.22
+saglikli_yaprak_1.jpg,Sağlıklı,leaf,800x1066,800,1066,0.75,92.99,1,24.55,75.45,10,Orta Risk,11.37
+saglikli_yaprak_2.jpg,Sağlıklı,leaf,400x264,400,264,1.52,138.72,1,29.37,70.63,10,Yüksek Risk,2.29
