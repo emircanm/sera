@@ -1,39 +1,39 @@
-# S.E.R.A. — Segmentasyon ve Erken Risk Analizi (v0.1)
+# S.E.R.A. — Segmentasyon ve Erken Risk Analizi (v0.2)
 
-**S.E.R.A.** (*Segmentasyon ve Erken Risk Analizi*), tarımsal yaprak ve meyve yüzeylerindeki hastalık, kloroz, kuru mantar dokusu ve çürük/vuruk alanlarını açıklanabilir OpenCV adımlarıyla milisaniyeler içinde tespit eden açık kaynaklı bir görüntü çözümleme sistemidir.
+**S.E.R.A.** (*Segmentasyon ve Erken Risk Analizi*), tarımsal yaprak ve meyve yüzeylerindeki hastalık, nekroz ve çürük alanlarını açıklanabilir **OpenCV** adımları ve hafif **MobileNetV2** transfer öğrenme modeliyle tespit eden açık kaynaklı bir görüntü çözümleme sistemidir.
 
 - **GitHub Deposu:** [https://github.com/emircanm/sera](https://github.com/emircanm/sera)
 
-## Klasör Yapısı (1. Aşama)
+## Klasör Yapısı (2. Aşama)
 
 ```text
-01_asama_opencv/
+SERA/
 ├── backend/
 │   └── services/
-│       └── image_processor.py            # 5 adımlı açıklanabilir OpenCV motoru (leaf & fruit)
+│       ├── image_processor.py                     # Gölge ve doğal renk korumalı 5 adımlı OpenCV motoru
+│       └── hybrid_analyzer.py                     # Çevrimdışı MobileNetV2 ve OpenCV hibrit servisi
 ├── data/
-│   ├── samples/                          # 8 adet gerçek yaprak ve meyve doğrulama görseli (.jpg)
-│   ├── goruntu_ozellikleri.csv           # Notebook tarafından üretilen öznitelik ve hasar tablosu
-│   └── README.md                         # Veri toplama stratejisi, sınıflar ve ön işleme notları
+│   ├── samples/                                   # 8 adet gerçek yaprak ve meyve doğrulama görseli (.jpg)
+│   ├── goruntu_ozellikleri.csv                    # Öznitelik ve hasar yüzdesi tablosu
+│   └── README.md                                  # Veri toplama stratejisi ve ön işleme notları
+├── models/
+│   └── sera_cnn.keras                             # Hafif MobileNetV2 (alpha=0.35) transfer öğrenme modeli
 ├── notebooks/
-│   └── 01_veri_analizi_ve_opencv.ipynb   # EDA, histogramlar, 5 aşamalı görsel analiz ve CSV üretimi
-├── test_local.py                         # Yerel CLI test ve 5 aşamalı PNG rapor aracı
+│   ├── 01_veri_analizi_ve_opencv.ipynb            # EDA, histogramlar, 5 aşamalı görsel analiz ve CSV üretimi
+│   └── 02_cnn_egitim_ve_degerlendirme.ipynb       # MobileNetV2 eğitimi, Confusion Matrix, Precision/Recall/F1
+├── training/
+│   └── train_model.py                             # Renk ve parlaklık çoğaltmalı MobileNetV2 eğitim modülü
+├── test_local.py                                  # Hızlı CLI örnek veri doğrulama aracı
 └── requirements.txt
 ```
 
-## 5 Adımlı Açıklanabilir OpenCV Hattı
+## Öne Çıkan Özellikler
 
-`backend/services/image_processor.py` içindeki `SERAImageProcessor` sınıfı 5 net adımdan oluşur:
+1. **Merkez Öncelikli Nesne İzolasyonu ve Gölge Elemesi:** Yaprak aralarındaki derin gölge boşlukları, mavi gökyüzü ve kenarlardaki alakasız zemin nesneleri maskeden çıkarılır.
+2. **Doğal Renk Geçişi ve Parlama Koruması:** Sağlıklı meyve ve yapraklardaki yüksek doygunluklu canlı renk geçişleri ile su/güneş yansımaları hasar dışı bırakılır; düşük doygunluklu nekroz ve çürük anomalilerine odaklanılır.
+3. **Çevrimdışı Hafif MobileNetV2 Hibrit Kontrolü:** Yerel `models/sera_cnn.keras` modeli internet bağlantısı gerektirmeden yüklenir; bitki dışı görsellerde veya düşük güven skorunda rastgele hasar yüzdesi yerine açık uyarı döndürülür.
 
-1. **`adim_1_on_isleme`:** En-boy oranını koruyarak maks. `800px` ölçekleme + LAB `L` kanalında `CLAHE` + `(5, 5)` GaussianBlur.
-2. **`adim_2_nesne_izolasyonu`:** HSV doygunluk filtresiyle nötr arka planı temizleme ve görüntü alanının `%3`'ünden büyük **tüm** ön plan nesnelerini (yan yana 2+ meyve/yaprak dahil) maskeleme.
-3. **`adim_3_hasar_maskesi`:**
-   - **`leaf` (Yaprak Modu):** LAB + HSV birleşik segmentasyon (kahverengi/siyah nekroz, sararma/kloroz ve kuru grimsi-beyaz mantar dokusu).
-   - **`fruit` (Meyve Modu):** Kırmızı/sarı/yeşil sağlam meyve kabuğunu yanlış pozitif saymadan her meyvenin kendi LAB medyan parlaklığına göre koyu çürük, vuruk ve kurt deliklerini tespit etme.
-4. **`adim_4_morfoloji`:** Parametrik `3×3`, `5×5` veya `7×7` eliptik çekirdekle önce `MORPH_OPEN`, sonra `MORPH_CLOSE`.
-5. **`adim_5_skor_ve_cizim`:** Yarı saydam kızıl ısı/kontur katmanı + yakın lekelerin kümelenmesiyle en büyük 8–10 ana bölgeye temiz numaralı çerçeve çizimi.
-
-## Kurulum, Notebook ve Yerel Test
+## Kurulum ve Çalıştırma
 
 ```bash
 git clone https://github.com/emircanm/sera.git
@@ -42,11 +42,13 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 1. Veri analizi, histogramlar ve OpenCV sunum defteri (data/goruntu_ozellikleri.csv üretir)
-jupyter notebook notebooks/01_veri_analizi_ve_opencv.ipynb
+# 1. Tüm örnek görselleri tek satırda test et
+python test_local.py
 
-# 2. Yerel CLI demo ve tekil görsel testi
-python test_local.py --demo
-python test_local.py --image data/samples/hastalikli_yaprak_1.jpg --mode leaf --kernel 5
-python test_local.py --image data/samples/hastalikli_meyve_1.jpg --mode fruit --kernel 5
+# 2. MobileNetV2 modelini eğit
+python training/train_model.py
+
+# 3. Jupyter defterlerini incele
+jupyter notebook notebooks/01_veri_analizi_ve_opencv.ipynb
+jupyter notebook notebooks/02_cnn_egitim_ve_degerlendirme.ipynb
 ```

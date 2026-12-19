@@ -49,85 +49,89 @@ class SERAImageProcessor:
         return img
 
     def adim_1_on_isleme(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Adım 1: Oranlı boyutlandırma (maks. 800px) + LAB L-kanalı CLAHE + GaussianBlur."""
         h, w = bgr.shape[:2]
         if max(h, w) > self.max_dimension:
             scale = self.max_dimension / float(max(h, w))
             bgr = cv2.resize(bgr, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
-
-        # Yalnızca LAB parlaklık (L) kanalına CLAHE uygulayarak renk tonlarını bozmadan ışığı dengeleriz.
+        # LAB L kanalında CLAHE renk tonunu bozmadan aydınlatmayı dengeler
         l_ch, a_ch, b_ch = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB))
-        l_eq = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(l_ch)
+        l_eq = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_ch)
         clahe_bgr = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
-        # (5, 5) GaussianBlur yüksek frekanslı kamera parazitini yumuşatır.
         return bgr, cv2.GaussianBlur(clahe_bgr, (5, 5), 0)
 
     def adim_2_nesne_izolasyonu(self, bgr_blur: np.ndarray) -> tuple[np.ndarray, int]:
-        """Adım 2: Nötr arka planı eler ve görüntü alanının %3'ünden büyük TÜM nesneleri maskeler."""
-        hsv = cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV)
-        # Düşük doygunluklu beyaz/gri/siyah zeminleri eleyerek renkli ön plan nesnelerini ayırırız.
-        fg = cv2.inRange(hsv, np.array([0, 30, 28], np.uint8), np.array([179, 255, 255], np.uint8))
-        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+        h_c, s_c, _ = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
+        l_c, _, _ = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
+        ih, iw = bgr_blur.shape[:2]
+        # Mavi gökyüzünü, nötr zemini (S<38) ve derin gölge boşluklarını (L<45) dışla
+        fg = ((s_c >= 38) & (l_c >= 45) & ((h_c <= 88) | (h_c >= 155))).astype(np.uint8) * 255
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
 
-        contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        min_area = bgr_blur.shape[0] * bgr_blur.shape[1] * 0.03  # %3 eşiği: yan yana 2+ nesne korunur
-        nesne_mask = np.zeros(bgr_blur.shape[:2], dtype=np.uint8)
-        valid_contours = [c for c in contours if cv2.contourArea(c) >= min_area]
+        # Yalnızca yaprak/meyve içindeki küçük koyu leke deliklerini (<%1 alan) kapat
+        n_h, h_lbls, h_stats, _ = cv2.connectedComponentsWithStats(cv2.bitwise_not(fg))
+        for i in range(1, n_h):
+            x, y, bw, bh, area = h_stats[i]
+            if x > 0 and y > 0 and (x + bw < iw) and (y + bh < ih) and area <= int(ih * iw * 0.01):
+                fg[h_lbls == i] = 255
 
-        for cnt in valid_contours:
-            cv2.drawContours(nesne_mask, [cnt], -1, 255, thickness=cv2.FILLED)
-        return nesne_mask, len(valid_contours)
+        # Köşe/kenar gölgelerini ve küçük artıkları ele; merkeze yakın ana nesne konturunu izole et
+        n_o, o_lbls, o_stats, _ = cv2.connectedComponentsWithStats(fg)
+        cy0, cy1, cx0, cx1 = int(ih * 0.25), int(ih * 0.75), int(iw * 0.25), int(iw * 0.75)
+        central = []
+        for i in range(1, n_o):
+            area = int(o_stats[i, cv2.CC_STAT_AREA])
+            if area >= int(ih * iw * 0.025) and np.any(o_lbls[cy0:cy1, cx0:cx1] == i):
+                central.append((area, i))
+        if central:
+            max_area = max(a for a, _ in central)
+            keep = [i for a, i in central if a >= max_area * 0.20]
+        else:
+            valid = [(int(o_stats[i, cv2.CC_STAT_AREA]), i) for i in range(1, n_o) if o_stats[i, cv2.CC_STAT_AREA] >= int(ih * iw * 0.03)]
+            keep = [max(valid)[1]] if valid else []
+        return (np.isin(o_lbls, keep).astype(np.uint8) * 255), len(keep)
 
     def adim_3_hasar_maskesi(self, bgr_blur: np.ndarray, nesne_mask: np.ndarray, mode: str) -> np.ndarray:
-        """Adım 3: 'leaf' (LAB+HSV nekroz/kloroz/kuru mantar) veya 'fruit' (medyan parlaklık anomalisi)."""
-        hsv = cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV)
-        lab = cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB)
-        l_ch, a_ch, _ = cv2.split(lab)
+        _, s_c, v_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
+        l_c, a_c, b_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
+        l_i, a_i = l_c.astype(np.int16), a_c.astype(np.int16)
+        l_blur = cv2.GaussianBlur(l_c, (31, 31), 0).astype(np.int16)
+        a_blur = cv2.GaussianBlur(a_c, (31, 31), 0).astype(np.int16)
+        glare = ((v_c > 180) & (s_c < 90)) | (l_c > 220)
 
         if mode == "fruit":
-            # Kırmızı/sarı/yeşil sağlam meyve kabuğu leke sayılmaz; her meyve kendi medyan parlaklığıyla kıyaslanır.
-            hasar = np.zeros_like(nesne_mask)
-            l_local_mean = cv2.GaussianBlur(l_ch, (41, 41), 0).astype(np.int16)
-            l_int = l_ch.astype(np.int16)
-            num_labels, labels = cv2.connectedComponents(nesne_mask)
-            for lbl in range(1, num_labels):
-                comp = labels == lbl
-                vals = l_ch[comp]
-                if vals.size < 200:
-                    continue
-                med_l, std_l = float(np.median(vals)), float(np.std(vals))
-                dark_anom = comp & (l_int < med_l - max(32.0, 1.45 * std_l))
-                local_dip = comp & ((l_local_mean - l_int) > 22) & (l_int < med_l - 12.0)
-                hasar[dark_anom | local_dip] = 255
-            return cv2.bitwise_and(hasar, nesne_mask)
-
-        # 'leaf' modu: Kahverengi/siyah çürük + sararma (kloroz) + kuru grimsi-beyaz mantar lekeleri
-        brown_lo = cv2.inRange(hsv, np.array([0, 35, 20], np.uint8), np.array([17, 255, 210], np.uint8))
-        brown_hi = cv2.inRange(hsv, np.array([165, 35, 20], np.uint8), np.array([179, 255, 210], np.uint8))
-        dark_rot = cv2.inRange(hsv, np.array([0, 0, 0], np.uint8), np.array([179, 255, 58], np.uint8))
-        lab_red_shift = (a_ch >= 134).astype(np.uint8) * 255  # Yeşilden kahverengi/kırmızıya kayan nekroz
-        chlorosis = cv2.inRange(hsv, np.array([18, 42, 65], np.uint8), np.array([34, 255, 255], np.uint8))
-        # Kuru grimsi-beyaz mantar dokusu (S < 65, V <= 235 ile parlak ışık yansıması hariç tutulur)
-        dry_fungal = cv2.inRange(hsv, np.array([0, 0, 60], np.uint8), np.array([179, 64, 235], np.uint8))
-
-        raw = brown_lo | brown_hi | dark_rot | lab_red_shift | chlorosis | dry_fungal
-        return cv2.bitwise_and(raw, nesne_mask)
+            obj = nesne_mask > 0
+            med_l = float(np.median(l_c[obj])) if np.any(obj) else 130.0
+            med_a = float(np.median(a_c[obj])) if np.any(obj) else 128.0
+            # Kahverengi, zeytin-kahve ve grimsi-bej çürük iç dokuları + benek anomalileri
+            brown_rot = (a_c >= max(125.0, med_a + 8.0)) & (l_c < med_l - 6.0) & (s_c < 165)
+            olive_beige = (s_c < 90) & (l_c < med_l - 22.0) & (a_c >= 123) & (b_c >= 124)
+            dark_bruise = (l_c < med_l - 28.0) & ((l_blur - l_i) > 14) & (s_c < 155)
+            scab_spot = ((a_i - a_blur) > 8) & ((l_blur - l_i) > 6) & (s_c < 175)
+            dmg = (brown_rot | olive_beige | dark_bruise | scab_spot) & (~glare)
+        else:
+            brown_necrosis = (a_c >= 127) & (l_c < 185) & (s_c < 215)
+            beige_dry = (s_c < 68) & (l_c >= 75) & (l_c <= 178) & (a_c >= 122) & (b_c >= 126)
+            dark_necrosis = ((l_blur - l_i) > 22) & (l_c < 88) & ((s_c < 115) | (a_c >= 118))
+            dmg = (brown_necrosis | beige_dry | dark_necrosis) & (~glare)
+        return (dmg.astype(np.uint8) * 255) & nesne_mask
 
     def adim_4_morfoloji(self, ham_hasar: np.ndarray, nesne_mask: np.ndarray, kernel_size: int) -> np.ndarray:
-        """Adım 4: Önce Opening (küçük parazit temizliği), sonra Closing (leke bütünlüğü)."""
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-        opened = cv2.morphologyEx(ham_hasar, cv2.MORPH_OPEN, kernel)
-        closed = cv2.morphologyEx(opened, cv2.MORPH_CLOSE, kernel)
-        return cv2.bitwise_and(closed, nesne_mask)
+        open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+        # Çürük içindeki küçük boşlukları doldurmak için kapatma çekirdeği bir kademe geniş tutulur
+        close_size = max(kernel_size + 4, 9)
+        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_size, close_size))
+        opened = cv2.morphologyEx(ham_hasar, cv2.MORPH_OPEN, open_k)
+        return cv2.morphologyEx(opened, cv2.MORPH_CLOSE, close_k) & nesne_mask
 
     @staticmethod
     def classify_severity(damage_pct: float) -> tuple[str, str]:
         if damage_pct < 3.0:
             return "Sağlıklı", "Belirgin doku hasarı gözlenmedi; rutin takip yeterlidir."
-        if damage_pct < 12.0:
+        if damage_pct < 8.0:
             return "Hafif Risk", f"Yüzeyin %{damage_pct:.1f}'inde erken evre leke tespit edildi; lokal izleme önerilir."
-        if damage_pct < 28.0:
-            return "Orta Risk", f"Yüzeyin %{damage_pct:.1f}'inde yaygın nekroz/leke mevcut; erken müdahale önerilir."
+        if damage_pct < 20.0:
+            return "Orta Risk", f"Yüzeyin %{damage_pct:.1f}'inde yaygın nekroz veya leke mevcut; erken müdahale önerilir."
         return "Yüksek Risk", f"Yüzeyin %{damage_pct:.1f}'inde ileri düzey hasar tespit edildi; izolasyon ve acil müdahale gerekir."
 
     def adim_5_skor_ve_cizim(
@@ -198,6 +202,21 @@ class SERAImageProcessor:
             raise ValueError("Görüntü PNG olarak kodlanamadı.")
         return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
+    @staticmethod
+    def _check_mode_mismatch(bgr_blur: np.ndarray, nesne_mask: np.ndarray, mode: str) -> tuple[str | None, str | None]:
+        obj = nesne_mask > 0
+        total = int(np.count_nonzero(obj))
+        if total == 0:
+            return None, None
+        h_c = cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV)[:, :, 0]
+        # Nesne maskesi içindeki yeşil piksel oranı (HSV H: 32-90)
+        green_ratio = float(np.count_nonzero(obj & (h_c >= 32) & (h_c <= 90))) / float(total)
+        if mode == "leaf" and green_ratio < 0.25:
+            return "fruit", "Renkli meyve veya yumru yüzeyi algılandı; doğru ölçüm için Meyve Yüzeyi moduna geçin."
+        if mode == "fruit" and green_ratio > 0.60:
+            return "leaf", "Yeşil yaprak dokusu algılandı; doğru ölçüm için Yaprak moduna geçin."
+        return None, None
+
     def analyze(self, source: ImageSource, kernel_size: int = 5, mode: str = "leaf", include_images: bool = True) -> dict[str, Any]:
         """5 aşamalı açıklanabilir OpenCV hattını sırayla çalıştırır."""
         k, m = self.validate_params(kernel_size, mode)
@@ -205,9 +224,12 @@ class SERAImageProcessor:
         raw_bgr = self.load_image(source)
         orijinal, bgr_blur = self.adim_1_on_isleme(raw_bgr)
         nesne_mask, obj_count = self.adim_2_nesne_izolasyonu(bgr_blur)
+        suggested_mode, mode_warning = self._check_mode_mismatch(bgr_blur, nesne_mask, m) if obj_count > 0 else (None, None)
         ham_hasar = self.adim_3_hasar_maskesi(bgr_blur, nesne_mask, m) if obj_count > 0 else np.zeros_like(nesne_mask)
         hasar_mask = self.adim_4_morfoloji(ham_hasar, nesne_mask, k) if obj_count > 0 else ham_hasar
         result = self.adim_5_skor_ve_cizim(orijinal, nesne_mask, hasar_mask, m, k, obj_count, t0, include_images)
+        result["suggested_mode"] = suggested_mode
+        result["mode_warning"] = mode_warning
         if include_images:
             annotated = result.pop("annotated")
             result["stages_bgr"] = {"original": orijinal, "clahe": bgr_blur, "object_mask": nesne_mask, "damage_mask": hasar_mask, "annotated": annotated}

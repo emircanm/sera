@@ -1,21 +1,23 @@
-# Python & Sanal Ortam
+# Python ve Sanal Ortam
 .venv/
 venv/
 __pycache__/
 *.pyc
 *.pyo
 .Python
+.ipynb_checkpoints/
 
-# İşletim Sistemi (macOS & ExFAT AppleDouble)
+# İşletim Sistemi (macOS ve ExFAT AppleDouble)
 .DS_Store
 ._*
 
-# Çalışma Çıktıları ve Ham Veri
+# Çalışma Kuralları, Çıktılar ve Ham Veri
+rules.md
 outputs/
 data/raw/
 *.log
 
-# Web Arayüzü Bağımlılıkları ve Build Çıktıları
+# Web Arayüzü Bağımlılıkları ve Derleme Çıktıları
 node_modules/
 frontend/dist/
 dist/
