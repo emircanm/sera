@@ -13,6 +13,24 @@ import numpy as np
 ImageSource = Union[str, Path, bytes, bytearray, np.ndarray]
 
 
+def detect_dominant_type(image_bgr: np.ndarray, object_mask: np.ndarray) -> str:
+    """Nesne maskesi içindeki HSV renk dağılımından baskın türü ('leaf', 'fruit', 'unknown') belirler."""
+    obj = object_mask > 0
+    total = int(np.count_nonzero(obj))
+    if total == 0:
+        return "unknown"
+    h_c, s_c, v_c = cv2.split(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV))
+    green_px = int(np.count_nonzero(obj & (h_c >= 32) & (h_c <= 90) & (s_c >= 35) & (v_c >= 35)))
+    fruit_px = int(np.count_nonzero(obj & ((h_c <= 30) | (h_c >= 158)) & (s_c >= 45) & (v_c >= 40)))
+    green_ratio = green_px / float(total)
+    fruit_ratio = fruit_px / float(total)
+    if green_ratio >= 0.58 and green_ratio > fruit_ratio * 1.4:
+        return "leaf"
+    if (fruit_ratio >= 0.35 and fruit_ratio > green_ratio) or (green_ratio < 0.25 and fruit_ratio >= 0.25):
+        return "fruit"
+    return "unknown"
+
+
 class SERAImageProcessor:
     """Yaprak ('leaf') ve meyve ('fruit') görüntülerinde 5 adımlı hasar segmentasyonu yapar."""
 
@@ -59,30 +77,50 @@ class SERAImageProcessor:
         clahe_bgr = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
         return bgr, cv2.GaussianBlur(clahe_bgr, (5, 5), 0)
 
-    def adim_2_nesne_izolasyonu(self, bgr_blur: np.ndarray) -> tuple[np.ndarray, int]:
+    def adim_2_nesne_izolasyonu(self, bgr_blur: np.ndarray, mode: str = "leaf") -> tuple[np.ndarray, int]:
         h_c, s_c, _ = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
-        l_c, _, _ = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
+        l_c, a_c, b_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
         ih, iw = bgr_blur.shape[:2]
+
+        if mode == "fruit":
+            # Akromatik gri masa gölgesini (düşük LAB kroma ve düşük doygunluk) ön plandan hariç tut
+            chroma = np.hypot(a_c.astype(np.float32) - 128.0, b_c.astype(np.float32) - 128.0)
+            sky = (h_c >= 90) & (h_c <= 150)
+            achromatic_shadow = (l_c > 45) & (s_c < 44) & (chroma < 14.5)
+            colored_fruit = ((s_c >= 42) & (chroma >= 11.5)) | (chroma >= 14.5)
+            fg = (colored_fruit & (l_c >= 36) & (~sky) & (~achromatic_shadow)).astype(np.uint8) * 255
+            fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+            cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            min_fruit = ih * iw * 0.015
+            valid_cnts = [c for c in cnts if cv2.contourArea(c) >= min_fruit and min(cv2.boundingRect(c)[2:]) >= 18]
+            fruit_mask = np.zeros((ih, iw), dtype=np.uint8)
+            if valid_cnts:
+                cv2.drawContours(fruit_mask, valid_cnts, -1, 255, thickness=cv2.FILLED)
+                bg_void = sky | ((l_c < 44) & (s_c < 85) & (a_c < 130)) | ((s_c < 26) & (l_c > 155))
+                fruit_mask[bg_void] = 0
+            return fruit_mask, len(valid_cnts)
+
         # Mavi gökyüzünü, nötr zemini (S<38) ve derin gölge boşluklarını (L<45) dışla
         fg = ((s_c >= 38) & (l_c >= 45) & ((h_c <= 88) | (h_c >= 155))).astype(np.uint8) * 255
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
 
-        # Yalnızca yaprak/meyve içindeki küçük koyu leke deliklerini (<%1 alan) kapat
+        # Yalnızca yaprak içindeki küçük koyu leke deliklerini (<%1 alan) kapat
         n_h, h_lbls, h_stats, _ = cv2.connectedComponentsWithStats(cv2.bitwise_not(fg))
         for i in range(1, n_h):
             x, y, bw, bh, area = h_stats[i]
             if x > 0 and y > 0 and (x + bw < iw) and (y + bh < ih) and area <= int(ih * iw * 0.01):
                 fg[h_lbls == i] = 255
 
-        # Köşe/kenar gölgelerini ve küçük artıkları ele; merkeze yakın ana nesne konturunu izole et
         n_o, o_lbls, o_stats, _ = cv2.connectedComponentsWithStats(fg)
         cy0, cy1, cx0, cx1 = int(ih * 0.25), int(ih * 0.75), int(iw * 0.25), int(iw * 0.75)
-        central = []
-        for i in range(1, n_o):
-            area = int(o_stats[i, cv2.CC_STAT_AREA])
-            if area >= int(ih * iw * 0.025) and np.any(o_lbls[cy0:cy1, cx0:cx1] == i):
-                central.append((area, i))
+        central = [
+            (int(o_stats[i, cv2.CC_STAT_AREA]), i)
+            for i in range(1, n_o)
+            if int(o_stats[i, cv2.CC_STAT_AREA]) >= int(ih * iw * 0.025)
+            and np.any(o_lbls[cy0:cy1, cx0:cx1] == i)
+        ]
         if central:
             max_area = max(a for a, _ in central)
             keep = [i for a, i in central if a >= max_area * 0.20]
@@ -92,7 +130,7 @@ class SERAImageProcessor:
         return (np.isin(o_lbls, keep).astype(np.uint8) * 255), len(keep)
 
     def adim_3_hasar_maskesi(self, bgr_blur: np.ndarray, nesne_mask: np.ndarray, mode: str) -> np.ndarray:
-        _, s_c, v_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
+        h_c, s_c, v_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
         l_c, a_c, b_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
         l_i, a_i = l_c.astype(np.int16), a_c.astype(np.int16)
         l_blur = cv2.GaussianBlur(l_c, (31, 31), 0).astype(np.int16)
@@ -100,26 +138,51 @@ class SERAImageProcessor:
         glare = ((v_c > 180) & (s_c < 90)) | (l_c > 220)
 
         if mode == "fruit":
-            obj = nesne_mask > 0
-            med_l = float(np.median(l_c[obj])) if np.any(obj) else 130.0
-            med_a = float(np.median(a_c[obj])) if np.any(obj) else 128.0
-            # Kahverengi, zeytin-kahve ve grimsi-bej çürük iç dokuları + benek anomalileri
-            brown_rot = (a_c >= max(125.0, med_a + 8.0)) & (l_c < med_l - 6.0) & (s_c < 165)
-            olive_beige = (s_c < 90) & (l_c < med_l - 22.0) & (a_c >= 123) & (b_c >= 124)
-            dark_bruise = (l_c < med_l - 28.0) & ((l_blur - l_i) > 14) & (s_c < 155)
-            scab_spot = ((a_i - a_blur) > 8) & ((l_blur - l_i) > 6) & (s_c < 175)
-            dmg = (brown_rot | olive_beige | dark_bruise | scab_spot) & (~glare)
+            tot_px = int(cv2.countNonZero(nesne_mask))
+            if tot_px == 0:
+                return np.zeros_like(nesne_mask)
+            # Alt kenar gölgesini ve ince sap sınırını dışlamak için ~%3.5 orantılı iç yüzey erozyonu
+            erode_sz = max(5, min(25, int(round(np.sqrt(float(tot_px)) * 0.035)))) | 1
+            ic_yuzey = cv2.erode(nesne_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_sz, erode_sz)))
+            if cv2.countNonZero(ic_yuzey) < 100:
+                ic_yuzey = nesne_mask
+
+            ic = ic_yuzey > 0
+            l_f, a_f, b_f, s_f = l_c.astype(np.float32), a_c.astype(np.float32), b_c.astype(np.float32), s_c.astype(np.float32)
+            chroma = np.hypot(a_f - 128.0, b_f - 128.0)
+            l_med, a_med, b_med, s_med = float(np.median(l_f[ic])), float(np.median(a_f[ic])), float(np.median(b_f[ic])), float(np.median(s_f[ic]))
+            # Gölgeye bağışık LAB kromatik sapma (delta_ab) ve doygunluk kaybı
+            delta_ab = np.hypot(a_f - a_med, b_f - b_med)
+            sat_drop = s_med - s_f
+
+            specular = ((v_c > 182) & (s_c < 90)) | (l_c > 215)
+            neutral_shadow = (l_c > 90) & (s_c < 36) & (chroma < 12.5)
+            vivid_red_skin = ((h_c < 10) | (h_c > 168)) & (s_c >= 120) & (v_c >= 35)
+            green_foliage = (h_c >= 34) & (h_c <= 88) & (a_c < 120) & (l_c >= 44)
+
+            surface_scratch = (delta_ab >= 18.0) & (sat_drop >= 30.0) & (a_c >= 121) & (l_c < 185)
+            scab_spots = ((a_i - a_blur) > 8) & ((l_blur - l_i) > 6) & (s_c < 170)
+            deep_rot = (l_f < l_med - 18.0) & (
+                ((h_c >= 9) & (h_c <= 28) & (a_c >= 124) & (s_c < 168))
+                | ((s_c < 92) & (a_c >= 122) & (b_c >= 122))
+                | ((delta_ab >= 15.0) & (sat_drop >= 26.0) & (a_c >= 122))
+            )
+            dmg = (surface_scratch | scab_spots | deep_rot) & (~specular) & (~neutral_shadow) & (~vivid_red_skin) & (~green_foliage)
+            return (dmg.astype(np.uint8) * 255) & ic_yuzey
         else:
-            brown_necrosis = (a_c >= 127) & (l_c < 185) & (s_c < 215)
-            beige_dry = (s_c < 68) & (l_c >= 75) & (l_c <= 178) & (a_c >= 122) & (b_c >= 126)
-            dark_necrosis = ((l_blur - l_i) > 22) & (l_c < 88) & ((s_c < 115) | (a_c >= 118))
-            dmg = (brown_necrosis | beige_dry | dark_necrosis) & (~glare)
+            # Koyu ve açık kahverengi nekroz, bej/saman kuru doku, sarı kloroz ve lokal koyu lekeler
+            brown_necrosis = (a_c >= 123) & (l_c < 195) & (s_c < 225)
+            yellow_chlorosis = (h_c >= 14) & (h_c <= 31) & (s_c >= 50) & (v_c >= 75) & (a_c >= 117)
+            beige_dry = (s_c < 85) & (l_c >= 65) & (l_c <= 195) & (a_c >= 121) & (b_c >= 125)
+            dark_necrosis = ((l_blur - l_i) > 20) & (l_c < 94) & ((s_c < 120) | (a_c >= 118))
+            spot_halo = ((a_i - a_blur) > 10) & (a_c >= 119) & (l_c < 180)
+            dmg = (brown_necrosis | yellow_chlorosis | beige_dry | dark_necrosis | spot_halo) & (~glare)
         return (dmg.astype(np.uint8) * 255) & nesne_mask
 
     def adim_4_morfoloji(self, ham_hasar: np.ndarray, nesne_mask: np.ndarray, kernel_size: int) -> np.ndarray:
-        open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-        # Çürük içindeki küçük boşlukları doldurmak için kapatma çekirdeği bir kademe geniş tutulur
-        close_size = max(kernel_size + 4, 9)
+        # Küçük benekleri 5x5 ve 7x7 modlarında silmemek için Opening 3x3 ince tutulur
+        open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        close_size = max(kernel_size + 4, 7)
         close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_size, close_size))
         opened = cv2.morphologyEx(ham_hasar, cv2.MORPH_OPEN, open_k)
         return cv2.morphologyEx(opened, cv2.MORPH_CLOSE, close_k) & nesne_mask
@@ -203,18 +266,11 @@ class SERAImageProcessor:
         return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
     @staticmethod
-    def _check_mode_mismatch(bgr_blur: np.ndarray, nesne_mask: np.ndarray, mode: str) -> tuple[str | None, str | None]:
-        obj = nesne_mask > 0
-        total = int(np.count_nonzero(obj))
-        if total == 0:
-            return None, None
-        h_c = cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV)[:, :, 0]
-        # Nesne maskesi içindeki yeşil piksel oranı (HSV H: 32-90)
-        green_ratio = float(np.count_nonzero(obj & (h_c >= 32) & (h_c <= 90))) / float(total)
-        if mode == "leaf" and green_ratio < 0.25:
-            return "fruit", "Renkli meyve veya yumru yüzeyi algılandı; doğru ölçüm için Meyve Yüzeyi moduna geçin."
-        if mode == "fruit" and green_ratio > 0.60:
-            return "leaf", "Yeşil yaprak dokusu algılandı; doğru ölçüm için Yaprak moduna geçin."
+    def _build_mode_warning(detected_type: str, mode: str) -> tuple[str | None, str | None]:
+        if mode == "leaf" and detected_type == "fruit":
+            return "fruit", "Meyve yüzeyi algılandı; daha doğru ölçüm için Meyve Yüzey Moduna geçmeniz önerilir."
+        if mode == "fruit" and detected_type == "leaf":
+            return "leaf", "Yaprak dokusu algılandı; daha doğru ölçüm için Yaprak Hastalık Moduna geçmeniz önerilir."
         return None, None
 
     def analyze(self, source: ImageSource, kernel_size: int = 5, mode: str = "leaf", include_images: bool = True) -> dict[str, Any]:
@@ -223,11 +279,13 @@ class SERAImageProcessor:
         t0 = time.perf_counter()
         raw_bgr = self.load_image(source)
         orijinal, bgr_blur = self.adim_1_on_isleme(raw_bgr)
-        nesne_mask, obj_count = self.adim_2_nesne_izolasyonu(bgr_blur)
-        suggested_mode, mode_warning = self._check_mode_mismatch(bgr_blur, nesne_mask, m) if obj_count > 0 else (None, None)
+        nesne_mask, obj_count = self.adim_2_nesne_izolasyonu(bgr_blur, mode=m)
+        detected_type = detect_dominant_type(bgr_blur, nesne_mask) if obj_count > 0 else "unknown"
+        suggested_mode, mode_warning = self._build_mode_warning(detected_type, m)
         ham_hasar = self.adim_3_hasar_maskesi(bgr_blur, nesne_mask, m) if obj_count > 0 else np.zeros_like(nesne_mask)
         hasar_mask = self.adim_4_morfoloji(ham_hasar, nesne_mask, k) if obj_count > 0 else ham_hasar
         result = self.adim_5_skor_ve_cizim(orijinal, nesne_mask, hasar_mask, m, k, obj_count, t0, include_images)
+        result["detected_type"] = detected_type
         result["suggested_mode"] = suggested_mode
         result["mode_warning"] = mode_warning
         if include_images:

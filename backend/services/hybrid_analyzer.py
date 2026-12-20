@@ -64,6 +64,9 @@ class SERAHybridAnalyzer:
             return {
                 "is_valid_plant": False,
                 "mode": cv_res["mode"],
+                "detected_type": cv_res.get("detected_type", "unknown"),
+                "suggested_mode": None,
+                "mode_warning": None,
                 "damage_percentage": None,
                 "severity_class": "Belirsiz",
                 "warning": f"Geçerli yaprak veya meyve doğrulanamadı ({reason}). Lütfen nesneyi merkeze alarak net bir fotoğraf yükleyin.",

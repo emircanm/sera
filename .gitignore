@@ -17,7 +17,7 @@ outputs/
 data/raw/
 *.log
 
-# Web Arayüzü Bağımlılıkları ve Derleme Çıktıları
+# Web Arayüzü Bağımlılıkları ve Ortam Dosyaları (frontend/dist dahili sunum için takip edilir)
 node_modules/
-frontend/dist/
-dist/
+frontend/node_modules/
+frontend/.env.production
