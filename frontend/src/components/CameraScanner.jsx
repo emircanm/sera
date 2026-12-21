@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Camera, CameraOff, Crosshair, Flashlight, RefreshCw, Scan, Smartphone, Sparkles, Video } from "lucide-react";
+import { ArrowLeftRight, Camera, CameraOff, Crosshair, Flashlight, RefreshCw, Scan, Smartphone, Sparkles, Video } from "lucide-react";
 import { API_BASE_URL } from "../config";
 
 const BOX_STYLES = {
@@ -8,8 +8,15 @@ const BOX_STYLES = {
   low: { stroke: "#0F766E", fill: "rgba(15, 118, 110, 0.12)" },
 };
 
-function getFocusBoxRect(width, height) {
-  const side = Math.round(Math.min(width, height) * 0.74);
+const FOCUS_PRESETS = [
+  { label: "Küçük", value: 45 },
+  { label: "Orta", value: 60 },
+  { label: "Büyük", value: 80 },
+];
+
+function getFocusBoxRect(width, height, scalePct = 60) {
+  const ratio = Math.min(0.9, Math.max(0.35, scalePct / 100));
+  const side = Math.round(Math.min(width, height) * ratio);
   return {
     x: Math.round((width - side) / 2),
     y: Math.round((height - side) / 2),
@@ -22,6 +29,7 @@ export default function CameraScanner({
   mode,
   kernelSize,
   onAutoModeChange,
+  onManualModeChange,
   onAnalysisComplete,
   onMobilePhotoSelected,
   onError,
@@ -33,6 +41,7 @@ export default function CameraScanner({
   const streamRef = useRef(null);
   const inFlightRef = useRef(false);
   const modeStreakRef = useRef({ type: null, count: 0 });
+  const feedbackTimerRef = useRef(null);
 
   const isStreamSupported =
     typeof window !== "undefined" &&
@@ -44,6 +53,8 @@ export default function CameraScanner({
   const [cameraNotice, setCameraNotice] = useState("");
   const [liveScan, setLiveScan] = useState(false);
   const [focusBoxEnabled, setFocusBoxEnabled] = useState(true);
+  const [focusScale, setFocusScale] = useState(60);
+  const [modeFeedback, setModeFeedback] = useState("");
   const [isCapturing, setIsCapturing] = useState(false);
   const [liveMetrics, setLiveMetrics] = useState(null);
   const [torchSupported, setTorchSupported] = useState(false);
@@ -120,11 +131,26 @@ export default function CameraScanner({
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
     };
   }, []);
 
+  const handleDetectedBadgeClick = (detectedType) => {
+    if (detectedType !== "leaf" && detectedType !== "fruit") return;
+    onManualModeChange?.(detectedType);
+    const msg = detectedType === "fruit" ? "Meyve moduna geçildi" : "Yaprak moduna geçildi";
+    setModeFeedback(msg);
+    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setModeFeedback("");
+      feedbackTimerRef.current = null;
+    }, 2400);
+  };
+
   const drawHud = useCallback(
-    (bboxes = [], usedRoi = focusBoxEnabled) => {
+    (bboxes = [], usedRoi = focusBoxEnabled, usedScale = focusScale) => {
       const canvas = hudCanvasRef.current;
       if (!canvas) return;
       const width = canvas.clientWidth || 640;
@@ -138,7 +164,7 @@ export default function CameraScanner({
       ctx.clearRect(0, 0, width, height);
 
       if (focusBoxEnabled) {
-        const box = getFocusBoxRect(width, height);
+        const box = getFocusBoxRect(width, height, focusScale);
         // Odak kutusu dışındaki arka planı hafifçe karart
         ctx.fillStyle = "rgba(10, 31, 22, 0.42)";
         ctx.fillRect(0, 0, width, box.y);
@@ -171,12 +197,15 @@ export default function CameraScanner({
         ctx.lineTo(box.x + box.w, box.y + box.h - cLen);
         ctx.stroke();
 
-        ctx.fillStyle = "rgba(10, 31, 22, 0.72)";
-        ctx.fillRect(box.x + box.w / 2 - 42, Math.max(4, box.y - 22), 84, 18);
+        // Etiketi odak kutusunun alt kenarına yerleştirerek üst bilgiyle çakışmayı önle
+        const labelW = 104;
+        const labelY = Math.min(height - 22, box.y + box.h + 4);
+        ctx.fillStyle = "rgba(10, 31, 22, 0.78)";
+        ctx.fillRect(box.x + box.w / 2 - labelW / 2, labelY, labelW, 18);
         ctx.fillStyle = "#A7F3D0";
         ctx.font = "600 10px system-ui, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("ODAK ALANI", box.x + box.w / 2, Math.max(16, box.y - 9));
+        ctx.fillText(`ODAK ALANI %${focusScale}`, box.x + box.w / 2, labelY + 12.5);
         ctx.textAlign = "start";
       } else {
         // Tam kadraj mimari köşe odak çizgileri
@@ -200,7 +229,7 @@ export default function CameraScanner({
         ctx.stroke();
       }
 
-      const base = usedRoi ? getFocusBoxRect(width, height) : { x: 0, y: 0, w: width, h: height };
+      const base = usedRoi ? getFocusBoxRect(width, height, usedScale) : { x: 0, y: 0, w: width, h: height };
       for (const box of bboxes.slice(0, 8)) {
         const st = BOX_STYLES[box.severity] || BOX_STYLES.medium;
         const bx = base.x + box.x * base.w;
@@ -223,15 +252,19 @@ export default function CameraScanner({
         }
       }
     },
-    [liveScan, focusBoxEnabled]
+    [liveScan, focusBoxEnabled, focusScale]
   );
 
   useEffect(() => {
-    drawHud(liveMetrics?.bboxes || [], liveMetrics?._usedRoi ?? focusBoxEnabled);
-  }, [liveMetrics, cameraActive, focusBoxEnabled, drawHud]);
+    drawHud(
+      liveMetrics?.bboxes || [],
+      liveMetrics?._usedRoi ?? focusBoxEnabled,
+      liveMetrics?._roiScale ?? focusScale
+    );
+  }, [liveMetrics, cameraActive, focusBoxEnabled, focusScale, drawHud]);
 
   const captureBlob = useCallback(
-    (useFocusBox = focusBoxEnabled) => {
+    (useFocusBox = focusBoxEnabled, scalePct = focusScale) => {
       return new Promise((resolve) => {
         const video = videoRef.current;
         if (!video || video.readyState < 2 || !video.videoWidth) {
@@ -253,7 +286,7 @@ export default function CameraScanner({
         let sw = visW;
         let sh = visH;
         if (useFocusBox) {
-          const rect = getFocusBoxRect(cw, ch);
+          const rect = getFocusBoxRect(cw, ch, scalePct);
           sx = visX + (rect.x / cw) * visW;
           sy = visY + (rect.y / ch) * visH;
           sw = (rect.w / cw) * visW;
@@ -275,7 +308,7 @@ export default function CameraScanner({
         offscreen.toBlob((blob) => resolve(blob), "image/jpeg", 0.86);
       });
     },
-    [focusBoxEnabled]
+    [focusBoxEnabled, focusScale]
   );
 
   useEffect(() => {
@@ -289,7 +322,8 @@ export default function CameraScanner({
       inFlightRef.current = true;
       try {
         const usedRoi = focusBoxEnabled;
-        const blob = await captureBlob(usedRoi);
+        const usedScale = focusScale;
+        const blob = await captureBlob(usedRoi, usedScale);
         if (!blob) return;
         const fd = new FormData();
         fd.append("file", blob, "live-frame.jpg");
@@ -298,7 +332,7 @@ export default function CameraScanner({
         const res = await fetch(`${API_BASE_URL}/analyze-frame`, { method: "POST", body: fd });
         if (!res.ok) return;
         const data = await res.json();
-        setLiveMetrics({ ...data, _usedRoi: usedRoi });
+        setLiveMetrics({ ...data, _usedRoi: usedRoi, _roiScale: usedScale });
 
         // Üst üste 2 kare boyunca tutarlı tür algılanırsa otomatik moda geç (unknown değişmez)
         const det = data?.detected_type;
@@ -320,7 +354,7 @@ export default function CameraScanner({
       }
     }, 900);
     return () => window.clearInterval(timer);
-  }, [cameraActive, liveScan, kernelSize, mode, focusBoxEnabled, captureBlob, onAutoModeChange]);
+  }, [cameraActive, liveScan, kernelSize, mode, focusBoxEnabled, focusScale, captureBlob, onAutoModeChange]);
 
   const handleCaptureDetailed = async () => {
     setIsCapturing(true);
@@ -365,7 +399,50 @@ export default function CameraScanner({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
+      {/* Ayrı, çakışmasız canlı HUD durum şeridi */}
+      {cameraActive && (liveMetrics || modeFeedback) && (
+        <div
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#155E3D]/25 bg-[#111815] px-3.5 py-2 text-xs text-white"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {liveMetrics && (
+              <>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    liveMetrics.damage_percentage >= 12
+                      ? "bg-red-400"
+                      : liveMetrics.damage_percentage >= 3
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                  }`}
+                />
+                <span className="font-semibold">Hasar: %{liveMetrics.damage_percentage}</span>
+                <span className="text-white/80">· {liveMetrics.severity_class}</span>
+                {(liveMetrics.detected_type === "leaf" || liveMetrics.detected_type === "fruit") && (
+                  <button
+                    type="button"
+                    onClick={() => handleDetectedBadgeClick(liveMetrics.detected_type)}
+                    title="Algılanan moda geçmek için tıklayın"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-300/40 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/35 hover:text-white"
+                  >
+                    <span>Algılanan: {liveMetrics.detected_type === "leaf" ? "Yaprak" : "Meyve"}</span>
+                    <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                <span className="text-white/60">({liveMetrics.processing_time_ms} ms)</span>
+              </>
+            )}
+          </div>
+          {modeFeedback && (
+            <span className="rounded-md bg-emerald-400/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-200">
+              {modeFeedback}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#16211C]">
         <video
           ref={videoRef}
@@ -382,31 +459,6 @@ export default function CameraScanner({
         {cameraActive && liveScan && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
             <div className="sera-scanline h-0.5 w-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent" />
-          </div>
-        )}
-
-        {cameraActive && liveMetrics && (
-          <div
-            aria-live="polite"
-            className="absolute left-3 top-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/25 bg-[#111815]/80 px-3 py-1.5 text-xs text-white backdrop-blur-md"
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                liveMetrics.damage_percentage >= 12
-                  ? "bg-red-400"
-                  : liveMetrics.damage_percentage >= 3
-                    ? "bg-amber-400"
-                    : "bg-emerald-400"
-              }`}
-            />
-            <span className="font-semibold">Hasar: %{liveMetrics.damage_percentage}</span>
-            <span className="text-white/80">· {liveMetrics.severity_class}</span>
-            {(liveMetrics.detected_type === "leaf" || liveMetrics.detected_type === "fruit") && (
-              <span className="rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-200">
-                Algılanan: {liveMetrics.detected_type === "leaf" ? "Yaprak" : "Meyve"}
-              </span>
-            )}
-            <span className="text-white/60">({liveMetrics.processing_time_ms} ms)</span>
           </div>
         )}
 
@@ -543,6 +595,44 @@ export default function CameraScanner({
           {isCapturing ? "Analiz Ediliyor..." : "Kareyi Yakala ve Detaylı Analiz"}
         </button>
       </div>
+
+      {focusBoxEnabled && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-[#525B56]">Odak Boyutu:</span>
+            <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#F6F7F4] p-0.5">
+              {FOCUS_PRESETS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => setFocusScale(preset.value)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                    focusScale === preset.value
+                      ? "bg-[#155E3D] text-white"
+                      : "text-[#525B56] hover:text-[#111815]"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-1 items-center gap-2.5 sm:max-w-xs">
+            <input
+              type="range"
+              min={35}
+              max={90}
+              step={5}
+              value={focusScale}
+              aria-label="Odak kutusu boyutu"
+              onChange={(e) => setFocusScale(Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-[#155E3D]"
+            />
+            <span className="w-9 text-right font-semibold text-[#111815]">%{focusScale}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -116,11 +116,17 @@ class SERAImageProcessor:
                 )
 
             fg = (seed & (~color_bounce)).astype(np.uint8) * 255
-            fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            # İnce gölge ve arka plan köprülerini koparmak için eliptik Opening uygula
+            fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
             fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
             cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             min_fruit = ih * iw * 0.015
-            valid_cnts = [c for c in cnts if cv2.contourArea(c) >= min_fruit and min(cv2.boundingRect(c)[2:]) >= 18]
+            cand_cnts = [c for c in cnts if cv2.contourArea(c) >= min_fruit and min(cv2.boundingRect(c)[2:]) >= 18]
+            if cand_cnts:
+                max_a = max(cv2.contourArea(c) for c in cand_cnts)
+                valid_cnts = [c for c in cand_cnts if cv2.contourArea(c) >= max_a * 0.22]
+            else:
+                valid_cnts = []
             fruit_mask = np.zeros((ih, iw), dtype=np.uint8)
             if valid_cnts:
                 cv2.drawContours(fruit_mask, valid_cnts, -1, 255, thickness=cv2.FILLED)
@@ -130,7 +136,7 @@ class SERAImageProcessor:
 
         # Mavi gökyüzünü, nötr zemini (S<38), ten rengini ve derin gölge boşluklarını (L<45) dışla
         fg = ((s_c >= 38) & (l_c >= 45) & ((h_c <= 88) | (h_c >= 155)) & (~skin_mask)).astype(np.uint8) * 255
-        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
 
         # Yalnızca yaprak içindeki küçük koyu leke deliklerini (<%1 alan) kapat
@@ -184,7 +190,7 @@ class SERAImageProcessor:
             sat_drop = s_med - s_f
 
             specular = ((v_c > 182) & (s_c < 90)) | (l_c > 215)
-            neutral_shadow = (l_c > 85) & (s_c < 44) & (chroma < 15.0)
+            neutral_shadow = ((l_c > 85) & (s_c < 44) & (chroma < 15.0)) | ((l_c < 58) & (s_c < 42) & (chroma < 12.0))
             vivid_red_skin = ((h_c < 10) | (h_c > 168)) & (s_c >= 120) & (v_c >= 35)
             vivid_citrus_skin = (h_c >= 8) & (h_c <= 30) & (s_c >= 115) & (l_f >= l_med - 12.0)
             green_foliage = (h_c >= 34) & (h_c <= 88) & (a_c < 120) & (l_c >= 44)
@@ -204,14 +210,25 @@ class SERAImageProcessor:
             )
             return (dmg.astype(np.uint8) * 255) & ic_yuzey
         else:
+            tot_px = int(cv2.countNonZero(nesne_mask))
+            # Yaprak dış kenarındaki 3D kıvrım gölgesini elemek için hafif orantılı iç erozyon
+            if tot_px > 0:
+                e_sz = max(3, min(11, int(round(np.sqrt(float(tot_px)) * 0.02)))) | 1
+                ic_yaprak = cv2.erode(nesne_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (e_sz, e_sz)))
+                if cv2.countNonZero(ic_yaprak) < 100:
+                    ic_yaprak = nesne_mask
+            else:
+                ic_yaprak = nesne_mask
+            chroma_l = np.hypot(a_c.astype(np.float32) - 128.0, b_c.astype(np.float32) - 128.0)
+            dark_achromatic = (l_c < 58) & (s_c < 42) & (chroma_l < 12.0)
             # Koyu ve açık kahverengi nekroz, bej/saman kuru doku, sarı kloroz ve lokal koyu lekeler
             brown_necrosis = (a_c >= 123) & (l_c < 195) & (s_c < 225)
             yellow_chlorosis = (h_c >= 14) & (h_c <= 31) & (s_c >= 50) & (v_c >= 75) & (a_c >= 117)
             beige_dry = (s_c < 85) & (l_c >= 65) & (l_c <= 195) & (a_c >= 121) & (b_c >= 125)
             dark_necrosis = ((l_blur - l_i) > 20) & (l_c < 94) & ((s_c < 120) | (a_c >= 118))
             spot_halo = ((a_i - a_blur) > 10) & (a_c >= 119) & (l_c < 180)
-            dmg = (brown_necrosis | yellow_chlorosis | beige_dry | dark_necrosis | spot_halo) & (~glare)
-        return (dmg.astype(np.uint8) * 255) & nesne_mask
+            dmg = (brown_necrosis | yellow_chlorosis | beige_dry | dark_necrosis | spot_halo) & (~glare) & (~dark_achromatic)
+            return (dmg.astype(np.uint8) * 255) & ic_yaprak
 
     def adim_4_morfoloji(self, ham_hasar: np.ndarray, nesne_mask: np.ndarray, kernel_size: int) -> np.ndarray:
         # Küçük benekleri 5x5 ve 7x7 modlarında silmemek için Opening 3x3 ince tutulur

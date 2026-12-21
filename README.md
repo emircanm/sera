@@ -68,14 +68,14 @@ Gerçek saha ve iç mekân fotoğrafları üzerinde yapılan deneylerde karşıl
 
 | Örnek Görsel | Analiz Modu | Hasar Oranı | Risk Sınıfı |
 | :--- | :---: | ---: | :--- |
-| `saglikli_yaprak_1.jpg` | `leaf` | `%1.26` | Sağlıklı |
-| `saglikli_yaprak_2.jpg` | `leaf` | `%1.22` | Sağlıklı |
-| `hastalikli_yaprak_1.jpg` | `leaf` | `%5.48` | Hafif Risk |
-| `hastalikli_yaprak_2.jpg` | `leaf` | `%10.16` | Orta Risk |
-| `saglikli_meyve_1.jpg` | `fruit` | `%1.22` | Sağlıklı |
+| `saglikli_yaprak_1.jpg` | `leaf` | `%1.24` | Sağlıklı |
+| `saglikli_yaprak_2.jpg` | `leaf` | `%0.61` | Sağlıklı |
+| `hastalikli_yaprak_1.jpg` | `leaf` | `%4.79` | Hafif Risk |
+| `hastalikli_yaprak_2.jpg` | `leaf` | `%9.53` | Orta Risk |
+| `saglikli_meyve_1.jpg` | `fruit` | `%1.24` | Sağlıklı |
 | `saglikli_meyve_2.jpg` | `fruit` | `%0.78` | Sağlıklı |
-| `hastalikli_meyve_1.jpg` | `fruit` | `%5.42` | Hafif Risk |
-| `hastalikli_meyve_2.jpg` | `fruit` | `%5.88` | Hafif Risk |
+| `hastalikli_meyve_1.jpg` | `fruit` | `%5.48` | Hafif Risk |
+| `hastalikli_meyve_2.jpg` | `fruit` | `%6.18` | Hafif Risk |
 
 ---
 

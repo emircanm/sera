@@ -555,6 +555,7 @@ export default function App() {
                 mode={mode}
                 kernelSize={kernelSize}
                 onAutoModeChange={handleAutoModeChange}
+                onManualModeChange={handleManualModeChange}
                 onAnalysisComplete={handleAnalysisComplete}
                 onMobilePhotoSelected={(file) => {
                   setCapturedMobileFile(file);

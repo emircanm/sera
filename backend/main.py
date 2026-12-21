@@ -229,6 +229,10 @@ async def analyze_live_frame(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+DOCS_IMAGES_DIR = Path(__file__).resolve().parent.parent / "docs" / "images"
+if DOCS_IMAGES_DIR.is_dir():
+    app.mount("/docs/images", StaticFiles(directory=str(DOCS_IMAGES_DIR)), name="docs_images")
+
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.is_dir():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
