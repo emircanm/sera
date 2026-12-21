@@ -14,19 +14,22 @@ ImageSource = Union[str, Path, bytes, bytearray, np.ndarray]
 
 
 def detect_dominant_type(image_bgr: np.ndarray, object_mask: np.ndarray) -> str:
-    """Nesne maskesi içindeki HSV renk dağılımından baskın türü ('leaf', 'fruit', 'unknown') belirler."""
+    """Nesne maskesi içindeki canlı HSV renk dağılımından baskın türü ('leaf', 'fruit', 'unknown') belirler."""
     obj = object_mask > 0
     total = int(np.count_nonzero(obj))
     if total == 0:
         return "unknown"
     h_c, s_c, v_c = cv2.split(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV))
-    green_px = int(np.count_nonzero(obj & (h_c >= 32) & (h_c <= 90) & (s_c >= 35) & (v_c >= 35)))
-    fruit_px = int(np.count_nonzero(obj & ((h_c <= 30) | (h_c >= 158)) & (s_c >= 45) & (v_c >= 40)))
+    # Canlı botanik yeşil veya yüksek doygunluklu (S>=95) meyve tonu en az %28 olmalıdır
+    green_px = int(np.count_nonzero(obj & (h_c >= 32) & (h_c <= 90) & (s_c >= 50) & (v_c >= 40)))
+    fruit_px = int(np.count_nonzero(obj & ((h_c <= 30) | (h_c >= 158)) & (s_c >= 95) & (v_c >= 45)))
     green_ratio = green_px / float(total)
     fruit_ratio = fruit_px / float(total)
-    if green_ratio >= 0.58 and green_ratio > fruit_ratio * 1.4:
+    if max(green_ratio, fruit_ratio) < 0.28:
+        return "unknown"
+    if green_ratio >= 0.45 and green_ratio > fruit_ratio * 1.35:
         return "leaf"
-    if (fruit_ratio >= 0.35 and fruit_ratio > green_ratio) or (green_ratio < 0.25 and fruit_ratio >= 0.25):
+    if fruit_ratio >= 0.28 and fruit_ratio > green_ratio * 1.15:
         return "fruit"
     return "unknown"
 
@@ -78,17 +81,41 @@ class SERAImageProcessor:
         return bgr, cv2.GaussianBlur(clahe_bgr, (5, 5), 0)
 
     def adim_2_nesne_izolasyonu(self, bgr_blur: np.ndarray, mode: str = "leaf") -> tuple[np.ndarray, int]:
-        h_c, s_c, _ = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
+        h_c, s_c, v_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2HSV))
         l_c, a_c, b_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2LAB))
+        _, cr_c, cb_c = cv2.split(cv2.cvtColor(bgr_blur, cv2.COLOR_BGR2YCrCb))
         ih, iw = bgr_blur.shape[:2]
+        # Elde tutulan cisimlerde parmak/ten rengini çıkar (S<105 canlı meyveyi korur)
+        skin_mask = (cr_c >= 133) & (cr_c <= 173) & (cb_c >= 77) & (cb_c <= 127) & (s_c < 105) & (v_c > 75)
 
         if mode == "fruit":
-            # Akromatik gri masa gölgesini (düşük LAB kroma ve düşük doygunluk) ön plandan hariç tut
-            chroma = np.hypot(a_c.astype(np.float32) - 128.0, b_c.astype(np.float32) - 128.0)
+            # Akromatik ve sıcak renk yansımalı (color bounce) masa gölgesini ön plandan hariç tut
+            l_f, a_f, b_f = l_c.astype(np.float32), a_c.astype(np.float32), b_c.astype(np.float32)
+            chroma = np.hypot(a_f - 128.0, b_f - 128.0)
             sky = (h_c >= 90) & (h_c <= 150)
             achromatic_shadow = (l_c > 45) & (s_c < 44) & (chroma < 14.5)
             colored_fruit = ((s_c >= 42) & (chroma >= 11.5)) | (chroma >= 14.5)
-            fg = (colored_fruit & (l_c >= 36) & (~sky) & (~achromatic_shadow)).astype(np.uint8) * 255
+            seed = colored_fruit & (l_c >= 36) & (~sky) & (~achromatic_shadow) & (~skin_mask)
+
+            # Kenar arka plan rengi ve meyve çekirdek doygunluğu ile pembemsi-turuncu temas gölgesini ele
+            bw_b = max(4, int(min(ih, iw) * 0.04))
+            b_mask = np.zeros((ih, iw), dtype=bool)
+            b_mask[:bw_b, :] = b_mask[-bw_b:, :] = b_mask[:, :bw_b] = b_mask[:, -bw_b:] = True
+            bg_l, bg_a, bg_b = float(np.median(l_f[b_mask])), float(np.median(a_f[b_mask])), float(np.median(b_f[b_mask]))
+            bg_s = float(np.median(s_c[b_mask]))
+            bg_chroma = float(np.hypot(bg_a - 128.0, bg_b - 128.0))
+            color_bounce = np.zeros((ih, iw), dtype=bool)
+            if np.any(seed) and bg_chroma < 22.0 and bg_s < 55.0 and bg_l > 100.0:
+                core_s = float(np.percentile(s_c[seed], 70))
+                core_ch = float(np.percentile(chroma[seed], 70))
+                bg_ab = np.hypot(a_f - bg_a, b_f - bg_b)
+                bg_dist = np.hypot((l_f - bg_l) * 0.55, bg_ab)
+                color_bounce = (
+                    ((bg_dist < 30.0) & (s_c < 85))
+                    | ((s_c < min(115.0, core_s * 0.58)) & (chroma < min(40.0, core_ch * 0.60)) & (l_c > 70) & (bg_ab < 42.0))
+                )
+
+            fg = (seed & (~color_bounce)).astype(np.uint8) * 255
             fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
             fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
             cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -101,8 +128,8 @@ class SERAImageProcessor:
                 fruit_mask[bg_void] = 0
             return fruit_mask, len(valid_cnts)
 
-        # Mavi gökyüzünü, nötr zemini (S<38) ve derin gölge boşluklarını (L<45) dışla
-        fg = ((s_c >= 38) & (l_c >= 45) & ((h_c <= 88) | (h_c >= 155))).astype(np.uint8) * 255
+        # Mavi gökyüzünü, nötr zemini (S<38), ten rengini ve derin gölge boşluklarını (L<45) dışla
+        fg = ((s_c >= 38) & (l_c >= 45) & ((h_c <= 88) | (h_c >= 155)) & (~skin_mask)).astype(np.uint8) * 255
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
 
@@ -141,8 +168,8 @@ class SERAImageProcessor:
             tot_px = int(cv2.countNonZero(nesne_mask))
             if tot_px == 0:
                 return np.zeros_like(nesne_mask)
-            # Alt kenar gölgesini ve ince sap sınırını dışlamak için ~%3.5 orantılı iç yüzey erozyonu
-            erode_sz = max(5, min(25, int(round(np.sqrt(float(tot_px)) * 0.035)))) | 1
+            # Alt kenar temas gölgesini ve ince sap sınırını dışlamak için ~%5 orantılı iç çeper erozyonu
+            erode_sz = max(7, min(33, int(round(np.sqrt(float(tot_px)) * 0.05)))) | 1
             ic_yuzey = cv2.erode(nesne_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_sz, erode_sz)))
             if cv2.countNonZero(ic_yuzey) < 100:
                 ic_yuzey = nesne_mask
@@ -151,23 +178,30 @@ class SERAImageProcessor:
             l_f, a_f, b_f, s_f = l_c.astype(np.float32), a_c.astype(np.float32), b_c.astype(np.float32), s_c.astype(np.float32)
             chroma = np.hypot(a_f - 128.0, b_f - 128.0)
             l_med, a_med, b_med, s_med = float(np.median(l_f[ic])), float(np.median(a_f[ic])), float(np.median(b_f[ic])), float(np.median(s_f[ic]))
+            core_s = float(np.percentile(s_f[ic], 70))
             # Gölgeye bağışık LAB kromatik sapma (delta_ab) ve doygunluk kaybı
             delta_ab = np.hypot(a_f - a_med, b_f - b_med)
             sat_drop = s_med - s_f
 
             specular = ((v_c > 182) & (s_c < 90)) | (l_c > 215)
-            neutral_shadow = (l_c > 90) & (s_c < 36) & (chroma < 12.5)
+            neutral_shadow = (l_c > 85) & (s_c < 44) & (chroma < 15.0)
             vivid_red_skin = ((h_c < 10) | (h_c > 168)) & (s_c >= 120) & (v_c >= 35)
+            vivid_citrus_skin = (h_c >= 8) & (h_c <= 30) & (s_c >= 115) & (l_f >= l_med - 12.0)
             green_foliage = (h_c >= 34) & (h_c <= 88) & (a_c < 120) & (l_c >= 44)
+            # Düşük pozlamada tüm meyvenin hasar sayılmaması için medyan parlaklık/doygunluk koşulu
+            dark_or_pale = (l_f < l_med - 18.0) | (s_f < core_s * 0.78)
 
             surface_scratch = (delta_ab >= 18.0) & (sat_drop >= 30.0) & (a_c >= 121) & (l_c < 185)
-            scab_spots = ((a_i - a_blur) > 8) & ((l_blur - l_i) > 6) & (s_c < 170)
+            scab_spots = ((a_i - a_blur) > 8) & ((l_blur - l_i) > 6) & (s_c < 170) & dark_or_pale
             deep_rot = (l_f < l_med - 18.0) & (
                 ((h_c >= 9) & (h_c <= 28) & (a_c >= 124) & (s_c < 168))
                 | ((s_c < 92) & (a_c >= 122) & (b_c >= 122))
                 | ((delta_ab >= 15.0) & (sat_drop >= 26.0) & (a_c >= 122))
             )
-            dmg = (surface_scratch | scab_spots | deep_rot) & (~specular) & (~neutral_shadow) & (~vivid_red_skin) & (~green_foliage)
+            dmg = (
+                (surface_scratch | scab_spots | deep_rot)
+                & (~specular) & (~neutral_shadow) & (~vivid_red_skin) & (~vivid_citrus_skin) & (~green_foliage)
+            )
             return (dmg.astype(np.uint8) * 255) & ic_yuzey
         else:
             # Koyu ve açık kahverengi nekroz, bej/saman kuru doku, sarı kloroz ve lokal koyu lekeler
@@ -231,10 +265,15 @@ class SERAImageProcessor:
             dmg_cnts, _ = cv2.findContours(hasar_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(annotated, dmg_cnts, -1, (35, 35, 195), 1)
 
-        for idx, cnt in enumerate(clusters, start=1):
+        min_box_ratio = 0.30 if mode == "fruit" else 0.0
+        for cnt in clusters:
             x, y, bw, bh = cv2.boundingRect(cnt)
             real_area = int(cv2.countNonZero(hasar_mask[y : y + bh, x : x + bw]))
             ratio = (real_area / float(total_px)) * 100.0 if total_px > 0 else 0.0
+            # Meyve yüzeyinin %0.30'undan küçük mikroskobik kabuk gözeneklerini kutulama
+            if ratio < min_box_ratio:
+                continue
+            idx = len(bboxes) + 1
             largest_ratio = max(largest_ratio, ratio)
             sev = "high" if ratio >= 4.0 else ("medium" if ratio >= 1.2 else "low")
             bboxes.append({"id": idx, "x": round(x / w, 4), "y": round(y / h, 4), "w": round(bw / w, 4), "h": round(bh / h, 4), "severity": sev})

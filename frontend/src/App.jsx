@@ -40,6 +40,7 @@ export default function App() {
   const [capturedMobileFile, setCapturedMobileFile] = useState(null);
   const [isRetryingMode, setIsRetryingMode] = useState(false);
   const lastSourceRef = useRef(null);
+  const manualModeLockUntilRef = useRef(0);
   const [apiStatus, setApiStatus] = useState({
     checked: false,
     online: false,
@@ -141,6 +142,16 @@ export default function App() {
       document.body.style.overflow = "";
     };
   }, [view, isTransitioning]);
+
+  const handleManualModeChange = useCallback((nextMode) => {
+    manualModeLockUntilRef.current = Date.now() + 10_000;
+    setMode(nextMode);
+  }, []);
+
+  const handleAutoModeChange = useCallback((nextMode) => {
+    if (Date.now() < manualModeLockUntilRef.current) return;
+    setMode(nextMode);
+  }, []);
 
   const handleAnalysisComplete = useCallback((data, sourceMeta) => {
     setReport(data);
@@ -395,7 +406,7 @@ export default function App() {
                         key={item.value}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => setMode(item.value)}
+                        onClick={() => handleManualModeChange(item.value)}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                           active
                             ? "bg-white text-[#155E3D] shadow-xs"
@@ -543,6 +554,7 @@ export default function App() {
               <CameraScanner
                 mode={mode}
                 kernelSize={kernelSize}
+                onAutoModeChange={handleAutoModeChange}
                 onAnalysisComplete={handleAnalysisComplete}
                 onMobilePhotoSelected={(file) => {
                   setCapturedMobileFile(file);

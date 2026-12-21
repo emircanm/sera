@@ -1,16 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { ArrowRight, ExternalLink } from "lucide-react";
 import { GITHUB_REPO_URL } from "../config";
 
-const HERO_SOURCES = ["./hero-botanical.webp", "./hero-botanical.jpg"];
-
 export default function LandingCover({ isActive, onEnterStudio, currentYear }) {
-  const [sourceIndex, setSourceIndex] = useState(0);
-  const [imageLoaded, setImageLoaded] = useState(false);
   const touchStartRef = useRef(null);
   const wheelLockRef = useRef(false);
-
-  const hasImageCandidate = sourceIndex < HERO_SOURCES.length;
 
   // Masaüstü: ArrowRight klavye ve belirgin yatay trackpad/wheel kaydırması
   useEffect(() => {
@@ -122,25 +116,6 @@ export default function LandingCover({ isActive, onEnterStudio, currentYear }) {
           />
         </svg>
       </div>
-
-      {/* Opsiyonel Gerçek Botanik Arka Plan Görseli (public/hero-botanical.webp veya .jpg) */}
-      {hasImageCandidate && (
-        <img
-          src={HERO_SOURCES[sourceIndex]}
-          alt=""
-          aria-hidden="true"
-          fetchPriority="high"
-          decoding="async"
-          onLoad={() => setImageLoaded(true)}
-          onError={() => {
-            setImageLoaded(false);
-            setSourceIndex((idx) => idx + 1);
-          }}
-          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ${
-            imageLoaded ? "opacity-100" : "opacity-0"
-          }`}
-        />
-      )}
 
       {/* Okunabilirlik Maskesi */}
       <div

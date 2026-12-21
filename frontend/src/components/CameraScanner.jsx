@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Camera, CameraOff, Flashlight, RefreshCw, Scan, Smartphone, Sparkles, Video } from "lucide-react";
+import { Camera, CameraOff, Crosshair, Flashlight, RefreshCw, Scan, Smartphone, Sparkles, Video } from "lucide-react";
 import { API_BASE_URL } from "../config";
 
 const BOX_STYLES = {
@@ -8,9 +8,20 @@ const BOX_STYLES = {
   low: { stroke: "#0F766E", fill: "rgba(15, 118, 110, 0.12)" },
 };
 
+function getFocusBoxRect(width, height) {
+  const side = Math.round(Math.min(width, height) * 0.74);
+  return {
+    x: Math.round((width - side) / 2),
+    y: Math.round((height - side) / 2),
+    w: side,
+    h: side,
+  };
+}
+
 export default function CameraScanner({
   mode,
   kernelSize,
+  onAutoModeChange,
   onAnalysisComplete,
   onMobilePhotoSelected,
   onError,
@@ -21,6 +32,7 @@ export default function CameraScanner({
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const inFlightRef = useRef(false);
+  const modeStreakRef = useRef({ type: null, count: 0 });
 
   const isStreamSupported =
     typeof window !== "undefined" &&
@@ -31,6 +43,7 @@ export default function CameraScanner({
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraNotice, setCameraNotice] = useState("");
   const [liveScan, setLiveScan] = useState(false);
+  const [focusBoxEnabled, setFocusBoxEnabled] = useState(true);
   const [isCapturing, setIsCapturing] = useState(false);
   const [liveMetrics, setLiveMetrics] = useState(null);
   const [torchSupported, setTorchSupported] = useState(false);
@@ -111,7 +124,7 @@ export default function CameraScanner({
   }, []);
 
   const drawHud = useCallback(
-    (bboxes = []) => {
+    (bboxes = [], usedRoi = focusBoxEnabled) => {
       const canvas = hudCanvasRef.current;
       if (!canvas) return;
       const width = canvas.clientWidth || 640;
@@ -124,32 +137,76 @@ export default function CameraScanner({
       if (!ctx) return;
       ctx.clearRect(0, 0, width, height);
 
-      // Mimari köşe odak çizgileri
-      const pad = Math.min(width, height) * 0.08;
-      const len = Math.min(width, height) * 0.09;
-      ctx.strokeStyle = liveScan ? "rgba(255, 255, 255, 0.92)" : "rgba(255, 255, 255, 0.55)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(pad, pad + len);
-      ctx.lineTo(pad, pad);
-      ctx.lineTo(pad + len, pad);
-      ctx.moveTo(width - pad - len, pad);
-      ctx.lineTo(width - pad, pad);
-      ctx.lineTo(width - pad, pad + len);
-      ctx.moveTo(pad, height - pad - len);
-      ctx.lineTo(pad, height - pad);
-      ctx.lineTo(pad + len, height - pad);
-      ctx.moveTo(width - pad - len, height - pad);
-      ctx.lineTo(width - pad, height - pad);
-      ctx.lineTo(width - pad, height - pad - len);
-      ctx.stroke();
+      if (focusBoxEnabled) {
+        const box = getFocusBoxRect(width, height);
+        // Odak kutusu dışındaki arka planı hafifçe karart
+        ctx.fillStyle = "rgba(10, 31, 22, 0.42)";
+        ctx.fillRect(0, 0, width, box.y);
+        ctx.fillRect(0, box.y + box.h, width, height - (box.y + box.h));
+        ctx.fillRect(0, box.y, box.x, box.h);
+        ctx.fillRect(box.x + box.w, box.y, width - (box.x + box.w), box.h);
 
+        ctx.save();
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(box.x, box.y, box.w, box.h);
+        ctx.restore();
+
+        const cLen = Math.round(box.w * 0.14);
+        ctx.strokeStyle = liveScan ? "#6EE7B7" : "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(box.x, box.y + cLen);
+        ctx.lineTo(box.x, box.y);
+        ctx.lineTo(box.x + cLen, box.y);
+        ctx.moveTo(box.x + box.w - cLen, box.y);
+        ctx.lineTo(box.x + box.w, box.y);
+        ctx.lineTo(box.x + box.w, box.y + cLen);
+        ctx.moveTo(box.x, box.y + box.h - cLen);
+        ctx.lineTo(box.x, box.y + box.h);
+        ctx.lineTo(box.x + cLen, box.y + box.h);
+        ctx.moveTo(box.x + box.w - cLen, box.y + box.h);
+        ctx.lineTo(box.x + box.w, box.y + box.h);
+        ctx.lineTo(box.x + box.w, box.y + box.h - cLen);
+        ctx.stroke();
+
+        ctx.fillStyle = "rgba(10, 31, 22, 0.72)";
+        ctx.fillRect(box.x + box.w / 2 - 42, Math.max(4, box.y - 22), 84, 18);
+        ctx.fillStyle = "#A7F3D0";
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("ODAK ALANI", box.x + box.w / 2, Math.max(16, box.y - 9));
+        ctx.textAlign = "start";
+      } else {
+        // Tam kadraj mimari köşe odak çizgileri
+        const pad = Math.min(width, height) * 0.08;
+        const len = Math.min(width, height) * 0.09;
+        ctx.strokeStyle = liveScan ? "rgba(255, 255, 255, 0.92)" : "rgba(255, 255, 255, 0.55)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pad, pad + len);
+        ctx.lineTo(pad, pad);
+        ctx.lineTo(pad + len, pad);
+        ctx.moveTo(width - pad - len, pad);
+        ctx.lineTo(width - pad, pad);
+        ctx.lineTo(width - pad, pad + len);
+        ctx.moveTo(pad, height - pad - len);
+        ctx.lineTo(pad, height - pad);
+        ctx.lineTo(pad + len, height - pad);
+        ctx.moveTo(width - pad - len, height - pad);
+        ctx.lineTo(width - pad, height - pad);
+        ctx.lineTo(width - pad, height - pad - len);
+        ctx.stroke();
+      }
+
+      const base = usedRoi ? getFocusBoxRect(width, height) : { x: 0, y: 0, w: width, h: height };
       for (const box of bboxes.slice(0, 8)) {
         const st = BOX_STYLES[box.severity] || BOX_STYLES.medium;
-        const bx = box.x * width;
-        const by = box.y * height;
-        const bw = box.w * width;
-        const bh = box.h * height;
+        const bx = base.x + box.x * base.w;
+        const by = base.y + box.y * base.h;
+        const bw = box.w * base.w;
+        const bh = box.h * base.h;
         ctx.fillStyle = st.fill;
         ctx.fillRect(bx, by, bw, bh);
         ctx.strokeStyle = st.stroke;
@@ -166,37 +223,63 @@ export default function CameraScanner({
         }
       }
     },
-    [liveScan]
+    [liveScan, focusBoxEnabled]
   );
 
   useEffect(() => {
-    drawHud(liveMetrics?.bboxes || []);
-  }, [liveMetrics, cameraActive, drawHud]);
+    drawHud(liveMetrics?.bboxes || [], liveMetrics?._usedRoi ?? focusBoxEnabled);
+  }, [liveMetrics, cameraActive, focusBoxEnabled, drawHud]);
 
-  const captureBlob = useCallback(() => {
-    return new Promise((resolve) => {
-      const video = videoRef.current;
-      if (!video || video.readyState < 2 || !video.videoWidth) {
-        resolve(null);
-        return;
-      }
-      const offscreen = captureCanvasRef.current || document.createElement("canvas");
-      captureCanvasRef.current = offscreen;
-      const targetW = Math.min(800, video.videoWidth);
-      const scale = targetW / video.videoWidth;
-      offscreen.width = targetW;
-      offscreen.height = Math.round(video.videoHeight * scale);
-      const ctx = offscreen.getContext("2d");
-      if (!ctx) {
-        resolve(null);
-        return;
-      }
-      ctx.drawImage(video, 0, 0, offscreen.width, offscreen.height);
-      offscreen.toBlob((blob) => resolve(blob), "image/jpeg", 0.86);
-    });
-  }, []);
+  const captureBlob = useCallback(
+    (useFocusBox = focusBoxEnabled) => {
+      return new Promise((resolve) => {
+        const video = videoRef.current;
+        if (!video || video.readyState < 2 || !video.videoWidth) {
+          resolve(null);
+          return;
+        }
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const cw = video.clientWidth || 640;
+        const ch = video.clientHeight || 360;
+        const coverScale = Math.max(cw / vw, ch / vh);
+        const visW = cw / coverScale;
+        const visH = ch / coverScale;
+        const visX = (vw - visW) / 2;
+        const visY = (vh - visH) / 2;
+
+        let sx = visX;
+        let sy = visY;
+        let sw = visW;
+        let sh = visH;
+        if (useFocusBox) {
+          const rect = getFocusBoxRect(cw, ch);
+          sx = visX + (rect.x / cw) * visW;
+          sy = visY + (rect.y / ch) * visH;
+          sw = (rect.w / cw) * visW;
+          sh = (rect.h / ch) * visH;
+        }
+
+        const offscreen = captureCanvasRef.current || document.createElement("canvas");
+        captureCanvasRef.current = offscreen;
+        const maxSide = useFocusBox ? 640 : 800;
+        const scale = Math.min(1, maxSide / Math.max(sw, sh));
+        offscreen.width = Math.max(64, Math.round(sw * scale));
+        offscreen.height = Math.max(64, Math.round(sh * scale));
+        const ctx = offscreen.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, offscreen.width, offscreen.height);
+        offscreen.toBlob((blob) => resolve(blob), "image/jpeg", 0.86);
+      });
+    },
+    [focusBoxEnabled]
+  );
 
   useEffect(() => {
+    modeStreakRef.current = { type: null, count: 0 };
     if (!cameraActive || !liveScan) {
       setLiveMetrics(null);
       return;
@@ -205,7 +288,8 @@ export default function CameraScanner({
       if (inFlightRef.current) return;
       inFlightRef.current = true;
       try {
-        const blob = await captureBlob();
+        const usedRoi = focusBoxEnabled;
+        const blob = await captureBlob(usedRoi);
         if (!blob) return;
         const fd = new FormData();
         fd.append("file", blob, "live-frame.jpg");
@@ -213,7 +297,22 @@ export default function CameraScanner({
         fd.append("mode", mode);
         const res = await fetch(`${API_BASE_URL}/analyze-frame`, { method: "POST", body: fd });
         if (!res.ok) return;
-        setLiveMetrics(await res.json());
+        const data = await res.json();
+        setLiveMetrics({ ...data, _usedRoi: usedRoi });
+
+        // Üst üste 2 kare boyunca tutarlı tür algılanırsa otomatik moda geç (unknown değişmez)
+        const det = data?.detected_type;
+        if ((det === "leaf" || det === "fruit") && det !== mode) {
+          const prev = modeStreakRef.current;
+          const nextCount = prev.type === det ? prev.count + 1 : 1;
+          modeStreakRef.current = { type: det, count: nextCount };
+          if (nextCount >= 2) {
+            modeStreakRef.current = { type: null, count: 0 };
+            onAutoModeChange?.(det);
+          }
+        } else {
+          modeStreakRef.current = { type: null, count: 0 };
+        }
       } catch {
         // Canlı akışta tek kare hatası arayüzü kesmez
       } finally {
@@ -221,7 +320,7 @@ export default function CameraScanner({
       }
     }, 900);
     return () => window.clearInterval(timer);
-  }, [cameraActive, liveScan, kernelSize, mode, captureBlob]);
+  }, [cameraActive, liveScan, kernelSize, mode, focusBoxEnabled, captureBlob, onAutoModeChange]);
 
   const handleCaptureDetailed = async () => {
     setIsCapturing(true);
@@ -420,6 +519,17 @@ export default function CameraScanner({
             />
             <Scan className="h-3.5 w-3.5 text-[#155E3D]" aria-hidden="true" />
             Canlı HUD Taraması
+          </label>
+
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#111815]">
+            <input
+              type="checkbox"
+              checked={focusBoxEnabled}
+              onChange={(e) => setFocusBoxEnabled(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[#155E3D]"
+            />
+            <Crosshair className="h-3.5 w-3.5 text-[#155E3D]" aria-hidden="true" />
+            Odak Kutusu (Arka Planı Yoksay)
           </label>
         </div>
 

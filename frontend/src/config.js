@@ -1,6 +1,25 @@
 const STORAGE_KEY = "sera_api_url";
 
-function resolveApiBaseUrl() {
+function isPrivateLanHost(hostname) {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    /^192\.168\.\d+\.\d+$/.test(hostname) ||
+    /^10\.\d+\.\d+\.\d+$/.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostname)
+  );
+}
+
+function isTunnelHost(hostname) {
+  return (
+    hostname.endsWith(".trycloudflare.com") ||
+    hostname.endsWith(".lhr.life") ||
+    hostname.endsWith(".ngrok-free.app")
+  );
+}
+
+function resolveApiConfig() {
+  let savedApi = "";
   if (typeof window !== "undefined") {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -12,27 +31,42 @@ function resolveApiBaseUrl() {
           window.localStorage.setItem(STORAGE_KEY, apiParam.replace(/\/+$/, ""));
         }
       }
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) return saved.replace(/\/+$/, "");
+      savedApi = (window.localStorage.getItem(STORAGE_KEY) || "").replace(/\/+$/, "");
     } catch {
       // localStorage erişilemezse varsayılana düş
     }
   }
 
-  if (import.meta.env.VITE_API_URL) {
-    return import.meta.env.VITE_API_URL.replace(/\/+$/, "");
+  if (savedApi) {
+    return { baseUrl: savedApi, allowStaticFallback: false };
   }
+
+  if (import.meta.env.VITE_API_URL) {
+    return {
+      baseUrl: import.meta.env.VITE_API_URL.replace(/\/+$/, ""),
+      allowStaticFallback: false,
+    };
+  }
+
   if (typeof window !== "undefined") {
     const { origin, hostname, port } = window.location;
-    if (port === "8000" || origin === "http://127.0.0.1:8000" || origin === "http://localhost:8000") {
-      return origin;
+    if (isTunnelHost(hostname)) {
+      return { baseUrl: origin, allowStaticFallback: false };
     }
-    return `http://${hostname}:8000`;
+    if (isPrivateLanHost(hostname)) {
+      const baseUrl = port === "5173" ? `http://${hostname}:8000` : origin;
+      return { baseUrl, allowStaticFallback: false };
+    }
+    return { baseUrl: `http://${hostname}:8000`, allowStaticFallback: true };
   }
-  return "http://127.0.0.1:8000";
+
+  return { baseUrl: "http://127.0.0.1:8000", allowStaticFallback: false };
 }
 
-export const API_BASE_URL = resolveApiBaseUrl();
+const API_CONFIG = resolveApiConfig();
+
+export const API_BASE_URL = API_CONFIG.baseUrl;
+export const ALLOW_STATIC_DEMO_FALLBACK = API_CONFIG.allowStaticFallback;
 
 export const GITHUB_REPO_URL = "https://github.com/emircanm/sera";
 export const GITHUB_RAW_README_URL =

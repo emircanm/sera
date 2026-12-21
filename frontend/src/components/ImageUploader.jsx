@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Apple, Crop, ImagePlus, Layers, Leaf, Play, Smartphone, Sparkles, Trash2, UploadCloud, X } from "lucide-react";
-import { API_BASE_URL } from "../config";
+import { ALLOW_STATIC_DEMO_FALLBACK, API_BASE_URL } from "../config";
 
 const DEMO_SAMPLES = {
   healthyLeaf: { url: "./demos/saglikli_yaprak_1.jpg", fileName: "saglikli_yaprak_1.jpg", mode: "leaf" },
@@ -215,7 +215,7 @@ export default function ImageUploader({
       setFrontPreview(assetUrl);
       setMultiMode(false);
 
-      // Önce canlı FastAPI sunucusunu dene; ulaşılamazsa ön-hesaplanmış statik demo JSON sonucunu göster
+      // Önce canlı FastAPI sunucusunu dene; yalnızca harici statik hostingde statik demo yedeğine geç
       try {
         const fd = new FormData();
         fd.append("file", file);
@@ -225,7 +225,12 @@ export default function ImageUploader({
         if (!apiRes.ok) throw new Error("API erişilemedi");
         const data = await apiRes.json();
         onAnalysisComplete(data, { frontFile: file, backFile: null, multiMode: false });
-      } catch {
+      } catch (apiErr) {
+        if (!ALLOW_STATIC_DEMO_FALLBACK) {
+          throw new Error(
+            apiErr?.message || "Yerel Python API sunucusuna bağlanılamadı. Sunucunun çalıştığını kontrol edin."
+          );
+        }
         const staticRes = await fetch("./demos/static_results.json");
         if (!staticRes.ok) throw new Error("Statik demo verisi bulunamadı.");
         const staticMap = await staticRes.json();

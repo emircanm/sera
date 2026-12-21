@@ -38,7 +38,7 @@ Destek Vektör Makineleri ve klasik regresyon modelleri ham piksel matrisleri ye
 
 ### Web Arayüzü Ekranları
 
-Aşağıdaki görseller botanik giriş ekranını, etkileşimli alan seçimini ve canlı kamera tarama görünümünü özetler:
+Aşağıdaki görseller botanik giriş ekranını, etkileşimli alan seçimini ve canlı kamera tarama görünümünü özetler. Canlı Kamera HUD modunda varsayılan olarak açık gelen merkezi **Odak Kutusu (ROI)**, yalnızca hedef nesne alanını kırpıp işleyerek arka plan gürültüsünü dışlar:
 
 | Giriş Ekranı | Alan Seçimi ve Analiz Stüdyosu | Canlı Kamera HUD |
 | :---: | :---: | :---: |
@@ -70,12 +70,12 @@ Gerçek saha ve iç mekân fotoğrafları üzerinde yapılan deneylerde karşıl
 | :--- | :---: | ---: | :--- |
 | `saglikli_yaprak_1.jpg` | `leaf` | `%1.26` | Sağlıklı |
 | `saglikli_yaprak_2.jpg` | `leaf` | `%1.22` | Sağlıklı |
-| `hastalikli_yaprak_1.jpg` | `leaf` | `%5.74` | Hafif Risk |
-| `hastalikli_yaprak_2.jpg` | `leaf` | `%10.24` | Orta Risk |
-| `saglikli_meyve_1.jpg` | `fruit` | `%1.68` | Sağlıklı |
-| `saglikli_meyve_2.jpg` | `fruit` | `%2.60` | Sağlıklı |
-| `hastalikli_meyve_1.jpg` | `fruit` | `%6.45` | Hafif Risk |
-| `hastalikli_meyve_2.jpg` | `fruit` | `%6.69` | Hafif Risk |
+| `hastalikli_yaprak_1.jpg` | `leaf` | `%5.48` | Hafif Risk |
+| `hastalikli_yaprak_2.jpg` | `leaf` | `%10.16` | Orta Risk |
+| `saglikli_meyve_1.jpg` | `fruit` | `%1.22` | Sağlıklı |
+| `saglikli_meyve_2.jpg` | `fruit` | `%0.78` | Sağlıklı |
+| `hastalikli_meyve_1.jpg` | `fruit` | `%5.42` | Hafif Risk |
+| `hastalikli_meyve_2.jpg` | `fruit` | `%5.88` | Hafif Risk |
 
 ---
 
@@ -94,7 +94,7 @@ Gerçek saha ve iç mekân fotoğrafları üzerinde yapılan deneylerde karşıl
 | `notebooks/02_cnn_egitim_ve_degerlendirme.ipynb` | MobileNetV2 eğitimi, karışıklık matrisi, Precision, Recall ve F1 metrikleri |
 | `notebooks/03_canli_test_arayuzu.ipynb` | `ipywidgets` tabanlı etkileşimli canlı test defteri |
 | `frontend/` | React, Vite ve Tailwind CSS ile geliştirilen modern web arayüzü ve derlenmiş statik çıktısı |
-| `baslat_windows.bat` | Windows üzerinde Node.js gerektirmeden tek tıkla kurulum ve Web UI başlatıcı |
+| `baslat_windows.bat` | Windows üzerinde Node.js gerektirmeden 3 modlu (Yerel, Yerel Ağ ve Cloudflare HTTPS Tünel) başlatıcı |
 | `docs/images/` | 5 aşamalı analiz çıktıları ve web arayüzü görselleri |
 | `Dockerfile` | Hugging Face Spaces ve konteyner dağıtımı için Python 3.12 imajı |
 
@@ -153,7 +153,7 @@ jupyter notebook notebooks/03_canli_test_arayuzu.ipynb
 
 Derlenmiş web arayüzü `frontend/dist` altında repoda hazır bulunduğu için Node.js kurmadan tek komutla hem API hem tam React arayüzünü `http://127.0.0.1:8000` adresinden başlatabilirsiniz:
 
-- **Windows Tek Tık Başlatma:** Proje klasöründeki **`baslat_windows.bat`** dosyasına çift tıklayın. Betik `.venv` ortamını otomatik kurar, bağımlılıkları yükler ve 2 saniye içinde tarayıcıda `http://127.0.0.1:8000` adresini açar.
+- **Windows 3 Modlu Başlatıcı (`baslat_windows.bat`):** Proje klasöründeki **`baslat_windows.bat`** dosyasına çift tıklayın. `.venv` ortamı yoksa otomatik kurar, varsa kurulumu atlayarak doğrudan 3 seçenekli menüyü açar: **1) Yerel Mod** (`http://127.0.0.1:8000`), **2) Yerel Ağ Modu** (`0.0.0.0:8000` ve IPv4 adres listesi) ve **3) Canlı Mobil Kamera Modu** (Cloudflare HTTPS tüneli). Yerel ağ IP adresleri ve `*.trycloudflare.com` gibi tünel alan adlarında arayüz `?api=` parametresine gerek kalmadan doğrudan mevcut sunucu adresine otomatik bağlanır.
 - **macOS ve Linux Tek Komut:**
 
 ```bash
@@ -176,7 +176,7 @@ Yerel ağdaki mobil cihazlardan test etmek için backend sunucusunu `--host 0.0.
 
 - **Tek Yönlü İç Mekân Işığı:** Tek bir güçlü pencere veya masa lambası altında çekilen küresel meyvelerde karşı kenarda hafif kalıntı gölge oluşabilir; homojen dağınık ışık en yüksek doğruluğu verir.
 - **Renk Değişimi Olmayan Fiziksel Buruşukluk:** Kabuk rengini değiştirmeyen saf mekanik çökme veya hafif su kaybı buruşuklukları 2 boyutlu renk tabanlı segmentasyonda sınırlı görünür.
-- **Elde Tutulan Meyvelerde Ten Rengi Çakışması:** El veya parmakların kadraja girdiği yakın çekimlerde sıcak ten tonları meyve dokusuyla çakışabilir. Bu durumlarda web arayüzündeki etkileşimli **Alan Seçimi (ROI)** aracıyla yalnızca meyve veya yaprak bölgesinin seçilmesi önerilir.
+- **Elde Tutulan Meyvelerde Ten Rengi Çakışması:** El veya parmakların kadraja girdiği yakın çekimlerde sıcak ten tonları meyve dokusuyla çakışabilir. Bu durumlarda fotoğraf yüklemede etkileşimli **Alan Seçimi (ROI)** aracının, canlı kamera akışında ise varsayılan açık **Odak Kutusu (ROI)** çerçevesinin kullanılması önerilir.
 
 ---
 
